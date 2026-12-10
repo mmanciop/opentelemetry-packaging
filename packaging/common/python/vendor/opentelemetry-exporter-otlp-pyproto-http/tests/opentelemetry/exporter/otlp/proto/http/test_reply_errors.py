@@ -73,7 +73,8 @@ _EXPORTERS = [
 # client timeouts below. Teardown releases the handlers early.
 _SLOW_REPLY_SEC = 10
 _CLIENT_TIMEOUT_SEC = 0.3
-_LATE_RESET_SEC = 0.25
+_LATE_RESET_TIMEOUT_SEC = 1.0
+_LATE_RESET_SEC = 0.5
 
 
 @pytest.fixture(autouse=True)
@@ -143,7 +144,10 @@ def _reset_connection(handler):
     handler.close_connection = True
 
 
-def _reset_connection_late(handler):
+def _reset_first_connection_late(handler):
+    if handler.server.requests > 1:
+        _reply_late(handler)
+        return
     handler.server.release.wait(_LATE_RESET_SEC)
     _reset_connection(handler)
 
@@ -302,8 +306,10 @@ def test_export_fails_on_reply_timeout_within_deadline(
 def test_export_retries_late_reset_within_deadline(
     exporter_class, module, batch, failure
 ):
-    with _serve(_reset_connection_late) as server:
-        exporter = exporter_class(endpoint=server.url, timeout=_CLIENT_TIMEOUT_SEC)
+    with _serve(_reset_first_connection_late) as server:
+        exporter = exporter_class(
+            endpoint=server.url, timeout=_LATE_RESET_TIMEOUT_SEC
+        )
         with patch(module + ".uniform", return_value=0.001), \
                 _recorded_export_operation(exporter) as recorded:
             started = time.monotonic()
@@ -312,6 +318,7 @@ def test_export_retries_late_reset_within_deadline(
         exporter.shutdown()
 
     assert result == failure
-    assert server.requests >= 2
-    assert elapsed < _CLIENT_TIMEOUT_SEC + 0.1
+    assert server.requests == 2
+    assert elapsed < _LATE_RESET_TIMEOUT_SEC + _LATE_RESET_SEC / 2
     assert isinstance(recorded.error, URLError)
+    assert isinstance(recorded.error.reason, TimeoutError)
